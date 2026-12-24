@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 project(buffer_placement CXX)
 
 set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # for clangd in the editor
 # Intel CPUs up to Cascade Lake run jumps across a 32-byte boundary slower (JCC erratum). Without this option,
 # the runtime of a variant changes by up to 25% when another file is added, because its code moves.
 add_compile_options(-Wa,-mbranches-within-32B-boundaries)

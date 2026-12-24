@@ -1,6 +1,7 @@
 #include "../database.hpp"
 
 #include <PerfEvent.hpp>
+#include <sched.h>
 
 #include <fstream>
 #include <functional>
@@ -24,6 +25,11 @@ void print_size(const char* name, double bytes) {
 
 // q1_compute <output.csv> <rows in S> <vector size> <selectivity in percent>...
 int main(int argc, char** argv) {
+    cpu_set_t core;  // always run on core 4
+    CPU_ZERO(&core);
+    CPU_SET(4, &core);
+    sched_setaffinity(0, sizeof(core), &core);
+
     std::ofstream csv(argv[1]);
     const uint64_t s_size = std::stod(argv[2]);  // stod also accepts 4e6
     const uint64_t vector_size = std::stod(argv[3]);

@@ -1,0 +1,3 @@
+# clangd picks GCC 14 on its own, but only GCC 13 has the C++ headers installed
+CompileFlags:
+  Add: --gcc-install-dir=/usr/lib/gcc/x86_64-linux-gnu/13

@@ -2,6 +2,9 @@
 """Draws the relational trees of the queries in src/.
 
 usage: python3 docs/plot_trees.py   (writes <query>_tree.png and .pdf next to this script)
+
+q3_star_join has one tree per placement, q3_star_join_rof and q3_star_join_optimal, with the buffers and prefetches on
+the edges.
 """
 import os
 
@@ -13,7 +16,8 @@ plt.rcParams.update({"font.family": ["Latin Modern Roman", "Latin Modern Math", 
                      "mathtext.fontset": "cm"})
 GLYPH = {"σ": r"$\sigma$", "Γ": r"$\Gamma$", "π": r"$\pi$"}
 INK, INK2, EDGE = "#191919", "#666666", "#8a8a8a"
-PIPE = ["#257de0", "#f47230"]  # pipelines P1, P2
+BADGE = {"B": INK, "P": "#7b3fb5"}  # buffer, group prefetching
+PIPE = ["#257de0", "#f47230", "#00b894", "#f2a600"]  # pipelines P1..P4
 
 # sizes in points
 SYM, TEXT, SMALL = 19, 9.5, 8.5
@@ -23,10 +27,24 @@ EDGE_LEN, GAP_X = 26, 20
 class Node:
     """An operator (symbol, argument lines, hash table) or, without a symbol, a table."""
 
-    def __init__(self, sym, lines, kids=(), ht=None, pipe=None, out="auto"):
+    def __init__(self, sym, lines, kids=(), ht=None, pipe=None, out="auto", gap=None):
         self.sym, self.lines, self.kids, self.ht, self.pipe = sym, list(lines), list(kids), ht, pipe
         # pipeline on the edge to the parent: the one of the probe (right) input, unless given
         self.out = out if out != "auto" else (pipe if pipe else kids[-1].out)
+        self.gap = gap  # on the edge to the parent: "B" buffer, "P" group prefetching or None
+
+
+def q3_star_join(after_r=None):
+    return Node(None, ["sort by year, brand"], [
+        Node("Γ", ["year = D.val % 7, brand = R.val % 40;", "sum(S.val)"], [
+            Node("⋈", ["S.d_fkey = D.key"], [
+                Node(None, ["D"], pipe=1),
+                Node("⋈", ["S.t_fkey = T.key"], [
+                    Node("σ", ["T.val ≤ :t_condition"], [Node(None, ["T"], pipe=2)], gap="B"),
+                    Node("⋈", ["S.fkey = R.key"], [
+                        Node("σ", ["R.val ≤ :r_condition"], [Node(None, ["R"], pipe=3)], gap="P"),
+                        Node(None, ["S"], pipe=4, gap="P")], ht="HT_R, 128 MiB", gap=after_r)],
+                     ht="HT_T, 128 KiB")], ht="HT_D, 128 KiB")], out=None)], out=None)
 
 
 # At a join, the left input builds the hash table and the right input probes it.
@@ -41,6 +59,13 @@ TREES = {
             Node("π", ["grp = R.val % 4"], [
                 Node("⋈", ["S.fkey = R.key"], [Node(None, ["R"], pipe=1), Node(None, ["S"], pipe=2)],
                      ht="HT_R")])], out=None)], out=None),
+    "q3_star_join_rof": q3_star_join(),
+    "q3_star_join_optimal": q3_star_join(after_r="B"),
+}
+# title and the line below it, for the trees with buffers
+TITLES = {
+    "q3_star_join_rof": ("q3_star_join, ROF: -|B|P|P---", "only HT_R is larger than the L3 cache"),
+    "q3_star_join_optimal": ("q3_star_join, optimal: -|B|P|PB--", "ROF + a buffer after the join with R"),
 }
 
 MEASURE = FigureCanvasAgg(Figure())  # only for measuring text
@@ -82,7 +107,7 @@ def layout(n):
     return out
 
 
-def draw(tree):
+def draw(tree, title=None):
     contour = layout(tree)
     levels = []  # node height per level
 
@@ -95,12 +120,24 @@ def draw(tree):
 
     measure(tree, 0)
     left, right = min(c[0] for c in contour) - 6, max(c[1] for c in contour) + 6
-    width, height = right - left, sum(levels) + EDGE_LEN * (len(levels) - 1) + 8
+    head, foot = (46, 26) if title else (4, 4)
+    width, height = right - left, sum(levels) + EDGE_LEN * (len(levels) - 1) + head + foot
     fig = plt.figure(figsize=(width / 72, height / 72))
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(left, right)
     ax.set_ylim(-height, 0)
     ax.axis("off")
+
+    def badge(x, y, s):
+        ax.text(x, y, s, fontsize=SMALL, ha="center", va="center_baseline", color="white", family="DejaVu Sans",
+                weight="bold", bbox={"boxstyle": "square,pad=0.22", "fc": BADGE[s], "ec": "white", "lw": 0.8}, zorder=4)
+
+    if title:
+        ax.text(left + 6, -5, title[0], fontsize=13, va="top", color=INK)
+        ax.text(left + 6, -23, title[1], fontsize=TEXT, va="top", color=INK2)
+        for x, s, meaning in ((12, "B", "buffer"), (62, "P", "group prefetching")):
+            badge(left + x, 11 - height, s)
+            ax.text(left + x + 10, 11 - height, meaning, fontsize=TEXT, va="center_baseline", color=INK)
 
     def place(n, x, top_y, lv):
         y = top_y
@@ -115,14 +152,16 @@ def draw(tree):
         for k in n.kids:
             ax.plot([x, x + k.dx], [y - 2, below + 1], color=PIPE[k.out - 1] if k.out else EDGE,
                     lw=1.8 if k.out else 1.0, solid_capstyle="round", zorder=1)
+            if k.gap:
+                badge(x + k.dx / 2, (y - 2 + below + 1) / 2, k.gap)
             place(k, x + k.dx, below, lv + 1)
 
-    place(tree, 0, -4, 0)
+    place(tree, 0, -head, 0)
     return fig
 
 
 here = os.path.dirname(os.path.abspath(__file__))
 for query, tree in TREES.items():
-    fig = draw(tree)
+    fig = draw(tree, TITLES.get(query))
     fig.savefig(os.path.join(here, query + "_tree.pdf"))
     fig.savefig(os.path.join(here, query + "_tree.png"), dpi=160)

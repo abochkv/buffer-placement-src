@@ -22,21 +22,49 @@ class Database {
         std::vector<uint64_t> r_keys;
         std::vector<uint64_t> r_vals;  // r_vals[i] belongs to r_keys[i]
 
+        // two more tables for the star join, empty until addDimensions() is called
+        std::vector<uint64_t> t_keys, t_vals;
+        std::vector<uint64_t> d_keys, d_vals;
+        std::vector<uint64_t> s_t_fkeys;  // reference to t_keys
+        std::vector<uint64_t> s_d_fkeys;  // reference to d_keys
+
+        // Fills T and D in the same way as R, and gives every row in S a random partner in both.
+        void addDimensions(uint64_t t_size, uint64_t d_size) {
+            std::mt19937_64 gen(45);
+            t_keys = uniqueKeys(t_size, 1, t_size * 3, gen);
+            t_vals = randomValues(t_size, 1, t_size * 3, gen);
+            d_keys = uniqueKeys(d_size, 1, d_size * 3, gen);
+            d_vals = randomValues(d_size, 1, d_size * 3, gen);
+            std::uniform_int_distribution<uint64_t> t_row(0, t_size - 1);
+            std::uniform_int_distribution<uint64_t> d_row(0, d_size - 1);
+            s_t_fkeys.resize(s_keys.size());
+            s_d_fkeys.resize(s_keys.size());
+            for (auto& k : s_t_fkeys) k = t_keys[t_row(gen)];
+            for (auto& k : s_d_fkeys) k = d_keys[d_row(gen)];
+        }
+
         // Fills s_fkeys so that `percent` of the rows in S have a partner in R. These rows get the
         // key of a random row in R, all others a key above 3 * r_size, which R never contains.
-        void setJoinSelectivity(double percent) {
+        // With an r_condition, only the rows of R with a value up to r_condition are used as partners.
+        void setJoinSelectivity(double percent, uint64_t r_condition = UINT64_MAX) {
             const uint64_t r_size = r_keys.size();
+            std::vector<uint64_t> partners;
+            for (uint64_t i = 0; i < r_size; i++) if (r_vals[i] <= r_condition) partners.push_back(r_keys[i]);
             std::mt19937_64 gen(44);
             std::bernoulli_distribution has_partner(percent / 100);
-            std::uniform_int_distribution<uint64_t> row(0, r_size - 1);
+            std::uniform_int_distribution<uint64_t> row(0, partners.size() - 1);
             std::uniform_int_distribution<uint64_t> missing(r_size * 3 + 1, r_size * 6);
             s_fkeys.resize(s_keys.size());
-            for (auto& k : s_fkeys) k = has_partner(gen) ? r_keys[row(gen)] : missing(gen);
+            for (auto& k : s_fkeys) k = has_partner(gen) ? partners[row(gen)] : missing(gen);
         }
 
         // size of all columns of a table
-        uint64_t s_bytes() const { return (s_keys.size() + s_vals.size() + s_fkeys.size()) * sizeof(uint64_t); }
+        uint64_t s_bytes() const {
+            return (s_keys.size() + s_vals.size() + s_fkeys.size() + s_t_fkeys.size() + s_d_fkeys.size()) * sizeof(uint64_t);
+        }
         uint64_t r_bytes() const { return (r_keys.size() + r_vals.size()) * sizeof(uint64_t); }
+        uint64_t t_bytes() const { return (t_keys.size() + t_vals.size()) * sizeof(uint64_t); }
+        uint64_t d_bytes() const { return (d_keys.size() + d_vals.size()) * sizeof(uint64_t); }
 
     private:
         static std::vector<uint64_t> uniqueKeys(uint64_t n, uint64_t lo, uint64_t hi,

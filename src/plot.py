@@ -28,6 +28,8 @@ VARIANTS = {  # colour, marker, line style
     "vectorized_simd_sel": ("#a0143c", "v", "-"),
     "vectorized_simd_sel_nogather": ("#e6b800", "P", "-"),
     "vectorized_simd_compact": ("#00b894", "^", "-"),
+    "rof": ("#6a1b9a", "D", "--"),  # dashed: it can lie exactly on top of fused
+    "optimal": ("#00b894", "^", "-"),
 }
 OLD_NAMES = {"vectorized_simd": "vectorized_simd_compact"}  # in older CSV files
 PANELS = {"ms": "Runtime (ms)", "cycle": "Cycles per row", "instr": "Instructions per row",
@@ -36,7 +38,8 @@ PANELS = {"ms": "Runtime (ms)", "cycle": "Cycles per row", "instr": "Instruction
           "TLB-miss-started": "TLB misses, walk started (per row)",
           "TLB-miss-finished": "TLB misses, walk finished (per row)", "walk-cycles": "Page walk cycles per row"}  # not every query has all of them
 X_LABELS = {"selectivity": "Rows passing the filter (%)", "join_selectivity": "Rows of S with a partner in R (%)"}
-SIZES = {"s_bytes": "S", "r_bytes": "R", "ht_bytes": "hash table"}  # not every query has all of them
+SIZES = {"s_bytes": "S", "r_bytes": "R", "t_bytes": "T", "d_bytes": "D", "ht_bytes": "hash table",
+         "ht_r_bytes": "HT_R"}  # not every query has all of them
 
 
 def size(n):  # in the largest unit that fits

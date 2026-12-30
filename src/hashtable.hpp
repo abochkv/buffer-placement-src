@@ -9,9 +9,9 @@ public:
     // Capacity is rounded up to a power of two. Use about 2x the number of
     // elements you plan to insert, so probe sequences stay short.
     explicit HashTable(uint64_t min_capacity) {
-        bits = 1;
-        while ((1ULL << bits) < min_capacity) bits++;
-        slots.assign(1ULL << bits, Slot{EMPTY, 0});
+        uint64_t capacity = 2;
+        while (capacity < min_capacity) capacity *= 2;
+        slots.assign(capacity, Slot{EMPTY, 0});
     }
 
     // Returns false if the table is full. Overwrites the value if the key exists.
@@ -68,13 +68,17 @@ private:
         uint64_t value;
     };
 
-    // Fibonacci hashing: multiply by 2^64 / golden ratio, keep the top bits.
-    // Spreads out sequential or patterned keys, which a plain `key % cap` doesn't.
+    // The 64-bit finalizer of MurmurHash3. The ROF paper uses the 32-bit one, because its keys
+    // have 4 bytes.
     uint64_t hash(uint64_t key) const {
-        return (key * 0x9E3779B97F4A7C15ULL) >> (64 - bits);
+        key ^= key >> 33;
+        key *= 0xff51afd7ed558ccdULL;
+        key ^= key >> 33;
+        key *= 0xc4ceb9fe1a85ec53ULL;
+        key ^= key >> 33;
+        return key & (slots.size() - 1);
     }
 
     std::vector<Slot> slots;
-    unsigned bits;
     uint64_t count = 0;
 };

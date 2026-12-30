@@ -2,27 +2,66 @@
 #include "../hashtable.hpp"
 
 #include <immintrin.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <memory>
 
 // Same query and result layout as fused.cpp, with the buffers that the rules of ROF (Relaxed Operator Fusion) place.
 //
-// Placement (- fused, B buffer, P group prefetching): -|B|P|P---
+// Placement (- fused, B buffer, P group prefetching): -|B|P|P--- if HT_R is larger than the L3 cache, else -|B|B|----
 //   P1: D -> build HT_D
 //   P2: T -> filter B build HT_T
-//   P3: R -> filter P build HT_R
-//   P4: S P probe HT_R - probe HT_T - probe HT_D - group by
+//   P3: R -> filter P build HT_R                                (B instead of P if HT_R fits in L3)
+//   P4: S P probe HT_R - probe HT_T - probe HT_D - group by     (- instead of P if HT_R fits in L3)
 //
 // ROF places a buffer after a scan whose filter can use SIMD (P2 and P3), and prefetching in front of a hash table that
-// is larger than the L3 cache. This file assumes that this is the case for HT_R, and that HT_T and HT_D fit in L3.
+// is larger than the L3 cache. This file assumes that HT_T and HT_D fit in L3.
+
+static constexpr uint64_t GROUP_SIZE = 16;  // rows per prefetching group, as in the ROF paper
+
+// The join with R if it prefetches: looks up fkey[i] for the m rows i in sel. Afterwards, key[j] is either the key of
+// row sel[j] (partner found, in slot pos[j]) or 0 (no partner).
 //
-// Prefetching works in groups of 16 rows: the first loop prefetches the slots in HT_R, the second one uses them. In P4
-// it needs no list of row numbers: without a filter, a group is just a piece of the column.
-//
+// This is the lookup from vectorized.cpp (the whole batch step by step and without an `if`), but the first read of each
+// row is done in groups: prefetch the slots of 16 rows, then read them. todo is its buffer.
+static void lookup(const uint32_t* sel, uint64_t m, uint64_t* pos, uint64_t* key, uint32_t* todo, const HashTable& ht,
+                   const uint64_t* fkey) {
+    for (uint64_t group = 0; group < m; group += GROUP_SIZE) {
+        const uint64_t group_end = std::min(group + GROUP_SIZE, m);
+        for (uint64_t j = group; j < group_end; j++) {
+            // in this order, so that the compiler computes the hash only once
+            __builtin_prefetch(ht.home(fkey[sel[j]]));
+            pos[j] = ht.slotOf(fkey[sel[j]]);
+        }
+        for (uint64_t j = group; j < group_end; j++) key[j] = ht.keyAt(pos[j]);
+    }
+
+    // todo: rows whose slot holds another key, they have to look at the next slot
+    uint64_t k = 0;
+    for (uint64_t j = 0; j < m; j++) {
+        todo[k] = j;
+        k += (key[j] != fkey[sel[j]]) & (key[j] != 0);
+    }
+    while (k > 0) {
+        for (uint64_t t = 0; t < k; t++) {
+            const uint32_t j = todo[t];
+            pos[j] = ht.nextSlot(pos[j]);
+            key[j] = ht.keyAt(pos[j]);
+        }
+        uint64_t rest = 0;
+        for (uint64_t t = 0; t < k; t++) {
+            const uint32_t j = todo[t];
+            todo[rest] = j;
+            rest += (key[j] != fkey[sel[j]]) & (key[j] != 0);
+        }
+        k = rest;
+    }
+}
+
 // vector_size: number of rows per batch
 Tuple* q3_rof(const Database& db, uint64_t r_condition, uint64_t t_condition, uint64_t vector_size) {
-    constexpr uint64_t NUM_YEARS = 7, NUM_BRANDS = 40, GROUP_SIZE = 16;
+    constexpr uint64_t NUM_YEARS = 7, NUM_BRANDS = 40;
 
     // positions of the rows that passed the filter, reused for every batch
     const auto sel = std::make_unique_for_overwrite<uint32_t[]>(vector_size);
@@ -49,6 +88,8 @@ Tuple* q3_rof(const Database& db, uint64_t r_condition, uint64_t t_condition, ui
 
     // P3: R -> filter P build HT_R
     HashTable ht_r(2 * r_condition / 3);
+    const uint64_t l3_size = sysconf(_SC_LEVEL3_CACHE_SIZE);
+    const bool large = ht_r.capacity() * 16 > l3_size;  // 8 bytes key + 8 bytes value
     for (uint64_t start = 0; start < db.r_keys.size(); start += vector_size) {
         const uint64_t end = std::min(start + vector_size, db.r_keys.size());
         uint64_t m = 0;
@@ -62,29 +103,44 @@ Tuple* q3_rof(const Database& db, uint64_t r_condition, uint64_t t_condition, ui
         }
         for (uint64_t group = 0; group < m; group += GROUP_SIZE) {
             const uint64_t group_end = std::min(group + GROUP_SIZE, m);
-            for (uint64_t j = group; j < group_end; j++) __builtin_prefetch(ht_r.home(db.r_keys[sel[j]]));
+            if (large) {
+                for (uint64_t j = group; j < group_end; j++) __builtin_prefetch(ht_r.home(db.r_keys[sel[j]]));
+            }
             for (uint64_t j = group; j < group_end; j++) ht_r.insert(db.r_keys[sel[j]], db.r_vals[sel[j]]);
         }
     }
 
-    // P4: S P probe HT_R - probe HT_T - probe HT_D - group by
     uint64_t sum[NUM_YEARS * NUM_BRANDS] = {};
     const uint64_t n = db.s_fkeys.size();
-    for (uint64_t group = 0; group < n; group += GROUP_SIZE) {
-        const uint64_t group_end = std::min(group + GROUP_SIZE, n);
-        uint64_t slot[GROUP_SIZE];
-        for (uint64_t i = group; i < group_end; i++) {
-            slot[i - group] = ht_r.slotOf(db.s_fkeys[i]);
-            __builtin_prefetch(ht_r.home(db.s_fkeys[i]));
+    if (large) {
+        // P4: S P probe HT_R - probe HT_T - probe HT_D - group by
+        const auto pos = std::make_unique_for_overwrite<uint64_t[]>(vector_size);
+        const auto key = std::make_unique_for_overwrite<uint64_t[]>(vector_size);
+        const auto todo = std::make_unique_for_overwrite<uint32_t[]>(vector_size);
+        for (uint64_t i = 0; i < vector_size; i++) sel[i] = i;  // the join with R looks up all rows of a batch
+
+        for (uint64_t start = 0; start < n; start += vector_size) {
+            const uint64_t m = std::min(vector_size, n - start);
+            lookup(sel.get(), m, pos.get(), key.get(), todo.get(), ht_r, &db.s_fkeys[start]);
+
+            for (uint64_t j = 0; j < m; j++) {
+                if (key[j] == 0) continue;  // no partner in R
+                const uint64_t i = start + j;
+                if (!ht_t.find(db.s_t_fkeys[i])) continue;
+                const uint64_t* d_val = ht_d.find(db.s_d_fkeys[i]);
+                if (!d_val) continue;
+                sum[*d_val % NUM_YEARS * NUM_BRANDS + ht_r.valueAt(pos[j]) % NUM_BRANDS] += db.s_vals[i];
+            }
         }
-        for (uint64_t i = group; i < group_end; i++) {
-            uint64_t s = slot[i - group];  // the same as ht_r.find, but starts at the known slot
-            while (ht_r.keyAt(s) != 0 && ht_r.keyAt(s) != db.s_fkeys[i]) s = ht_r.nextSlot(s);
-            if (ht_r.keyAt(s) == 0) continue;
+    } else {
+        // P4: S - probe HT_R - probe HT_T - probe HT_D - group by, as in fused.cpp
+        for (uint64_t i = 0; i < n; i++) {
+            const uint64_t* r_val = ht_r.find(db.s_fkeys[i]);
+            if (!r_val) continue;
             if (!ht_t.find(db.s_t_fkeys[i])) continue;
             const uint64_t* d_val = ht_d.find(db.s_d_fkeys[i]);
             if (!d_val) continue;
-            sum[*d_val % NUM_YEARS * NUM_BRANDS + ht_r.valueAt(s) % NUM_BRANDS] += db.s_vals[i];
+            sum[*d_val % NUM_YEARS * NUM_BRANDS + *r_val % NUM_BRANDS] += db.s_vals[i];
         }
     }
 

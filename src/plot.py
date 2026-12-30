@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Plots the runtime and the counters of a query against the selectivity (median of the repetitions).
 
-usage: plot.py <csv>                          all variants, writes the PNG next to the CSV
-       plot.py <csv> <png> <variant>...       only these variants, e.g. plot.py q1.csv simd.png fused fused_simd
+usage: plot.py q3.csv                                                   all variants and all counters
+       plot.py q3.csv --variants fused rof --counters ms br-miss MLP    only these, see --help for the names
+
+The PNG is written next to the CSV, with the chosen names at the end of its file name. --out sets another path.
 """
+import argparse
 import csv
 import os
-import sys
+import textwrap
 from collections import defaultdict
 from statistics import median
 
@@ -23,6 +26,7 @@ STYLE = {  # rcParams
 VARIANTS = {  # colour, marker, line style
     "fused": ("#257de0", "o", "-"),
     "fused_simd": ("#14213d", "X", "-"),
+    "fused_parallel_lookups": ("#14213d", "X", "-"),
     "vectorized": ("#f47230", "s", "-"),
     "vectorized_autovec": ("#6a1b9a", "D", "--"),  # dashed: it can lie exactly on top of vectorized
     "vectorized_simd_sel": ("#a0143c", "v", "-"),
@@ -32,14 +36,20 @@ VARIANTS = {  # colour, marker, line style
     "optimal": ("#00b894", "^", "-"),
 }
 OLD_NAMES = {"vectorized_simd": "vectorized_simd_compact"}  # in older CSV files
-PANELS = {"ms": "Runtime (ms)", "cycle": "Cycles per row", "instr": "Instructions per row",
-          "br-miss": "Branch misses per row", "L1-miss": "L1 misses per row", "L2-miss": "L2 misses per row",
-          "c-miss": "LLC misses per row", "MLP": "MLP (reads in flight)",
+# The titles of the panels. Not every query has all of these counters.
+PANELS = {"ms": "Runtime (ms)", "task": "CPU time per row (ns)", "cycle": "Cycles per row",
+          "kcycle": "Kernel cycles per row", "instr": "Instructions per row", "br-miss": "Branch misses per row",
+          "L1-miss": "L1 misses per row", "L2-miss": "L2 misses per row", "c-miss": "LLC misses per row",
+          "MLP": "MLP (reads in flight)",  # ORO / ORO-cycles
+          "ORO": "Waiting reads x cycles (per row)", "ORO-cycles": "Cycles with waiting reads (per row)",
           "TLB-miss-started": "TLB misses, walk started (per row)",
-          "TLB-miss-finished": "TLB misses, walk finished (per row)", "walk-cycles": "Page walk cycles per row"}  # not every query has all of them
-X_LABELS = {"selectivity": "Rows passing the filter (%)", "join_selectivity": "Rows of S with a partner in R (%)"}
+          "TLB-miss-finished": "TLB misses, walk finished (per row)", "walk-cycles": "Page walk cycles per row"}
+X_LABELS = {"selectivity": "Rows passing the filter (%)", "join_selectivity": "Rows of S with a partner in R (%)",
+            "selectivity_per_join": "Rows passing each join (%)", "r1_selectivity": "Rows passing each join (%)"}
+JOINS = ["r1_selectivity", "r2_selectivity", "r3_selectivity", "r4_selectivity"]  # only in q4
 SIZES = {"s_bytes": "S", "r_bytes": "R", "t_bytes": "T", "d_bytes": "D", "ht_bytes": "hash table",
-         "ht_r_bytes": "HT_R"}  # not every query has all of them
+         "ht_r_bytes": "HT_R", "ht_1_bytes": "HT_1", "ht_2_bytes": "HT_2", "ht_3_bytes": "HT_3",
+         "ht_4_bytes": "HT_4"}  # not every query has all of them
 
 
 def size(n):  # in the largest unit that fits
@@ -49,40 +59,62 @@ def size(n):  # in the largest unit that fits
         n /= 1024
 
 
-path = sys.argv[1]
-out = sys.argv[2] if len(sys.argv) > 2 else os.path.splitext(path)[0] + ".png"
-runs = defaultdict(list)  # (variant, counter, selectivity) -> one value per repetition
-with open(path) as f:
+parser = argparse.ArgumentParser(usage="plot.py <csv> [--variants <name>...] [--counters <name>...] [--out <png>]")
+parser.add_argument("csv")
+parser.add_argument("--variants", nargs="+", default=[], metavar="NAME", help=", ".join(VARIANTS))
+parser.add_argument("--counters", nargs="+", default=[], metavar="NAME", help=", ".join(PANELS))
+parser.add_argument("--out", metavar="PNG")
+args = parser.parse_args()
+
+out = args.out or "_".join([os.path.splitext(args.csv)[0], *args.variants, *args.counters]) + ".png"
+runs = defaultdict(list)  # (variant, counter, selectivities) -> one value per repetition
+with open(args.csv) as f:
     for row in csv.DictReader(f):
+        if row.get("pipeline", "probe") != "probe":
+            continue  # building the hash tables doesn't depend on the selectivity
         if "ORO" in row:
             row["MLP"] = float(row["ORO"]) / float(row["ORO-cycles"])
-        PANELS = {counter: title for counter, title in PANELS.items() if counter in row}
         variant = OLD_NAMES.get(row["variant"], row["variant"])
         x = next(column for column in X_LABELS if column in row)
-        for counter in PANELS:
-            runs[variant, counter, float(row[x])].append(float(row[counter]))
-        setup = (f"Sizes: {', '.join(f'{name} {size(int(row[c]))}' for c, name in SIZES.items() if c in row)}.  "
+        selectivities = tuple(float(row[column]) for column in (JOINS if x in JOINS else [x]))
+        for counter in list(row)[list(row).index("rep") + 1:]:  # the runtime and all counters
+            runs[variant, counter, selectivities].append(float(row[counter]))
+        setup = (f"{'Only the probe pipeline.  ' if 'pipeline' in row else ''}"
+                 f"Sizes: {', '.join(f'{name} {size(int(row[c]))}' for c, name in SIZES.items() if c in row)}.  "
                  f"Vector size: {row['vector_size']} rows, {size(8 * int(row['vector_size']))}")  # same in every row
-selectivities = sorted({s for _, _, s in runs})
+points = sorted({s for _, _, s in runs})
+xs, x_label = [p[0] for p in points], X_LABELS[x]
+if any(len(set(p)) > 1 for p in points):  # the joins have different selectivities
+    changing = [j for j in range(4) if len({p[j] for p in points}) > 1]
+    if len(changing) == 1:
+        x = changing[0]
+        xs, x_label = [p[x] for p in points], f"Rows passing join {x + 1} (%)"
+        setup += ".  Rows passing " + ", ".join(f"join {j + 1}: {points[0][j]:g}%" for j in range(4) if j != x)
+    else:
+        xs, x_label = ["\n".join(f"{s:g}" for s in p) for p in points], "Rows passing joins 1 to 4, top to bottom (%)"
 measured = {v for v, _, _ in runs}
-selected = sys.argv[3:] or [v for v in VARIANTS if v in measured]
+variants = args.variants or [v for v in VARIANTS if v in measured]
+# all counters in the order of PANELS, new ones at the end
+counters = args.counters or sorted(dict.fromkeys(c for _, c, _ in runs), key=lambda c: [*PANELS, c].index(c))
 
 plt.rcParams.update(STYLE)
-rows = len(PANELS) // 4 + 1  # leaves at least one place for the legend
-fig, axes = plt.subplots(rows, 4, figsize=(13, 2.5 * rows), sharex=True, layout="constrained")
-for ax, (counter, title) in zip(axes.flat, PANELS.items()):
-    for variant, (colour, marker, line) in VARIANTS.items():
-        if variant not in selected:
-            continue
-        ax.plot(selectivities, [median(runs[variant, counter, s]) for s in selectivities],
+places = len(counters) + 1  # one more for the legend
+cols = places if places < 5 else min((4, 3), key=lambda c: -places % c)  # the one that leaves fewer places empty
+rows = -(-places // cols)
+fig, axes = plt.subplots(rows, cols, figsize=(3.25 * cols, 2.5 * rows), sharex=True, squeeze=False,
+                         layout="constrained")
+for ax, counter in zip(axes.flat, counters):
+    for variant in variants:
+        colour, marker, line = VARIANTS[variant]
+        ax.plot(xs, [median(runs[variant, counter, p]) for p in points],
                 color=colour, marker=marker, linestyle=line, markersize=5, linewidth=2, label=variant)
-    ax.set_title(title)
+    ax.set_title(PANELS.get(counter, counter))
     ax.set_ylim(0, 1.06 * max(max(line.get_ydata()) for line in ax.lines))
-for ax in axes.flat[len(PANELS) - 4:len(PANELS)]:  # the lowest panel of each column
-    ax.set_xlabel(X_LABELS[x])
+for ax in axes.flat[max(len(counters) - cols, 0):len(counters)]:  # the lowest panel of each column
+    ax.set_xlabel(x_label)
     ax.tick_params(labelbottom=True)
-for ax in axes.flat[len(PANELS):]:
+for ax in axes.flat[len(counters):]:
     ax.axis("off")
 axes[-1, -1].legend(*axes[0, 0].get_legend_handles_labels(), loc="center", frameon=False)
-fig.suptitle(setup, x=0.01, ha="left", fontsize=10, color=INK2)
+fig.suptitle(textwrap.fill(setup, 45 * cols), x=0.01, ha="left", fontsize=10, color=INK2)
 fig.savefig(out)

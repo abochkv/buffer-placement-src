@@ -28,6 +28,10 @@ class Database {
         std::vector<uint64_t> s_t_fkeys;  // reference to t_keys
         std::vector<uint64_t> s_d_fkeys;  // reference to d_keys
 
+        // R1 to R4 for the star join with 4 joins, at index 0 to 3, empty until addStarDimensions() is called
+        std::vector<uint64_t> dim_keys[4], dim_vals[4];
+        std::vector<uint64_t> s_dim_fkeys[4];  // references to dim_keys, filled by setStarSelectivity()
+
         // Fills T and D in the same way as R, and gives every row in S a random partner in both.
         void addDimensions(uint64_t t_size, uint64_t d_size) {
             std::mt19937_64 gen(45);
@@ -58,13 +62,39 @@ class Database {
             for (auto& k : s_fkeys) k = has_partner(gen) ? partners[row(gen)] : missing(gen);
         }
 
+        // Fills R1 to R4 in the same way as R.
+        void addStarDimensions(const uint64_t* sizes) {
+            std::mt19937_64 gen(46);
+            for (int d = 0; d < 4; d++) {
+                dim_keys[d] = uniqueKeys(sizes[d], 1, sizes[d] * 3, gen);
+                dim_vals[d] = randomValues(sizes[d], 1, sizes[d] * 3, gen);
+                s_dim_fkeys[d].resize(s_keys.size());
+            }
+        }
+
+        // Like setJoinSelectivity(), but for R1 to R4: percent[0] is for R1, percent[1] for R2 and so on, independently
+        // of each other. With 50 for all of them, half of the rows are left after the first join, then 25%, 12.5% and
+        // 6.25%.
+        void setStarSelectivity(const double* percent) {
+            std::mt19937_64 gen(47);
+            for (int d = 0; d < 4; d++) {
+                std::bernoulli_distribution has_partner(percent[d] / 100);
+                const uint64_t size = dim_keys[d].size();
+                std::uniform_int_distribution<uint64_t> row(0, size - 1);
+                std::uniform_int_distribution<uint64_t> missing(size * 3 + 1, size * 6);
+                for (auto& k : s_dim_fkeys[d]) k = has_partner(gen) ? dim_keys[d][row(gen)] : missing(gen);
+            }
+        }
+
         // size of all columns of a table
         uint64_t s_bytes() const {
-            return (s_keys.size() + s_vals.size() + s_fkeys.size() + s_t_fkeys.size() + s_d_fkeys.size()) * sizeof(uint64_t);
+            return (s_keys.size() + s_vals.size() + s_fkeys.size() + s_t_fkeys.size() + s_d_fkeys.size() +
+                    4 * s_dim_fkeys[0].size()) * sizeof(uint64_t);
         }
         uint64_t r_bytes() const { return (r_keys.size() + r_vals.size()) * sizeof(uint64_t); }
         uint64_t t_bytes() const { return (t_keys.size() + t_vals.size()) * sizeof(uint64_t); }
         uint64_t d_bytes() const { return (d_keys.size() + d_vals.size()) * sizeof(uint64_t); }
+        uint64_t dim_bytes(int d) const { return (dim_keys[d].size() + dim_vals[d].size()) * sizeof(uint64_t); }
 
     private:
         static std::vector<uint64_t> uniqueKeys(uint64_t n, uint64_t lo, uint64_t hi,

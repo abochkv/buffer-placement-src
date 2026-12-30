@@ -4,7 +4,7 @@
 usage: python3 docs/plot_trees.py   (writes <query>_tree.png and .pdf next to this script)
 
 q3_star_join has one tree per placement, q3_star_join_rof and q3_star_join_optimal, with the buffers and prefetches on
-the edges.
+the edges. q4_star_join shows the vectorized version, the fused one is the same tree without the buffers.
 """
 import os
 
@@ -17,7 +17,7 @@ plt.rcParams.update({"font.family": ["Latin Modern Roman", "Latin Modern Math", 
 GLYPH = {"σ": r"$\sigma$", "Γ": r"$\Gamma$", "π": r"$\pi$"}
 INK, INK2, EDGE = "#191919", "#666666", "#8a8a8a"
 BADGE = {"B": INK, "P": "#7b3fb5"}  # buffer, group prefetching
-PIPE = ["#257de0", "#f47230", "#00b894", "#f2a600"]  # pipelines P1..P4
+PIPE = ["#257de0", "#f47230", "#00b894", "#f2a600", "#c2255c"]  # pipelines P1..P5
 
 # sizes in points
 SYM, TEXT, SMALL = 19, 9.5, 8.5
@@ -61,11 +61,21 @@ TREES = {
                      ht="HT_R")])], out=None)], out=None),
     "q3_star_join_rof": q3_star_join(),
     "q3_star_join_optimal": q3_star_join(after_r="B"),
+    "q4_star_join": Node("Γ", ["∅;", "count(*), sum(S.val + R1.val + R2.val + R3.val + R4.val)"], [
+        Node("⋈", ["S.r4_fkey = R4.key"], [
+            Node(None, ["R4"], pipe=4),
+            Node("⋈", ["S.r3_fkey = R3.key"], [
+                Node(None, ["R3"], pipe=3),
+                Node("⋈", ["S.r2_fkey = R2.key"], [
+                    Node(None, ["R2"], pipe=2),
+                    Node("⋈", ["S.r1_fkey = R1.key"], [Node(None, ["R1"], pipe=1), Node(None, ["S"], pipe=5)],
+                         ht="HT_1", gap="B")], ht="HT_2", gap="B")], ht="HT_3", gap="B")], ht="HT_4", gap="B")]),
 }
 # title and the line below it, for the trees with buffers
 TITLES = {
     "q3_star_join_rof": ("q3_star_join, ROF: -|B|P|P---", "only HT_R is larger than the L3 cache"),
     "q3_star_join_optimal": ("q3_star_join, optimal: -|B|P|PB--", "ROF + a buffer after the join with R"),
+    "q4_star_join": ("q4_star_join, vectorized: -|-|-|-|-BBBB", "fused (compiled): the same tree without the buffers"),
 }
 
 MEASURE = FigureCanvasAgg(Figure())  # only for measuring text
@@ -109,12 +119,13 @@ def layout(n):
 
 def draw(tree, title=None):
     contour = layout(tree)
-    levels = []  # node height per level
+    levels, gaps = [], set()  # node height per level, badges in this tree
 
     def measure(n, lv):
         if lv == len(levels):
             levels.append(0)
         levels[lv] = max(levels[lv], n.h)
+        gaps.add(n.gap)
         for k in n.kids:
             measure(k, lv + 1)
 
@@ -136,8 +147,9 @@ def draw(tree, title=None):
         ax.text(left + 6, -5, title[0], fontsize=13, va="top", color=INK)
         ax.text(left + 6, -23, title[1], fontsize=TEXT, va="top", color=INK2)
         for x, s, meaning in ((12, "B", "buffer"), (62, "P", "group prefetching")):
-            badge(left + x, 11 - height, s)
-            ax.text(left + x + 10, 11 - height, meaning, fontsize=TEXT, va="center_baseline", color=INK)
+            if s in gaps:
+                badge(left + x, 11 - height, s)
+                ax.text(left + x + 10, 11 - height, meaning, fontsize=TEXT, va="center_baseline", color=INK)
 
     def place(n, x, top_y, lv):
         y = top_y

@@ -6,8 +6,7 @@
 #include <algorithm>
 #include <memory>
 
-// Same query and result layout as fused.cpp, but with a buffer between all operators. The lookups are the same as in
-// the other versions, so that only the buffers differ.
+// Same query and result layout as fused.cpp, but executed vector-at-a-time, with a buffer between all operators.
 //
 // Placement (- fused, B buffer): -|B|B|-BBB
 //   P1: D -> build HT_D
@@ -17,14 +16,59 @@
 //
 // There is no buffer directly after the scans of D and S: without a filter, a batch is just a piece of the columns.
 //
+// The joins don't move any rows. They only remove the positions of the rows without a partner from the selection
+// vector `sel`, and r_val[i] and d_val[i] belong to row i of the batch.
+
+// Looks up fkey[i] for the m rows i in sel. Keeps the rows with a partner in sel, writes the values of their partners
+// to val[i] and returns the number of rows left.
+//
+// The lookup is the one from q2_join: the whole batch step by step and without an `if`. pos, key and todo are its
+// buffers, pos[j] and key[j] belong to row sel[j].
+static uint64_t join(uint32_t* sel, uint64_t m, uint64_t* val, uint64_t* pos, uint64_t* key, uint32_t* todo,
+                     const HashTable& ht, const uint64_t* fkey) {
+    for (uint64_t j = 0; j < m; j++) pos[j] = ht.slotOf(fkey[sel[j]]);
+
+    // the random reads, alone in this loop so that the CPU can overlap many of them
+    for (uint64_t j = 0; j < m; j++) key[j] = ht.keyAt(pos[j]);
+
+    // todo: rows whose slot holds another key, they have to look at the next slot
+    uint64_t k = 0;
+    for (uint64_t j = 0; j < m; j++) {
+        todo[k] = j;
+        k += (key[j] != fkey[sel[j]]) & (key[j] != 0);
+    }
+    while (k > 0) {
+        for (uint64_t t = 0; t < k; t++) {
+            const uint32_t j = todo[t];
+            pos[j] = ht.nextSlot(pos[j]);
+            key[j] = ht.keyAt(pos[j]);
+        }
+        uint64_t rest = 0;
+        for (uint64_t t = 0; t < k; t++) {
+            const uint32_t j = todo[t];
+            todo[rest] = j;
+            rest += (key[j] != fkey[sel[j]]) & (key[j] != 0);
+        }
+        k = rest;
+    }
+
+    // Now key[j] is either the key of row sel[j] (partner found) or 0 (no partner).
+    uint64_t left = 0;
+    for (uint64_t j = 0; j < m; j++) {
+        const uint32_t i = sel[j];
+        sel[left] = i;
+        val[i] = ht.valueAt(pos[j]);
+        left += key[j] == fkey[i];
+    }
+    return left;
+}
+
 // vector_size: number of rows per batch
 Tuple* q3_vectorized(const Database& db, uint64_t r_condition, uint64_t t_condition, uint64_t vector_size) {
     constexpr uint64_t NUM_YEARS = 7, NUM_BRANDS = 40;
 
-    // The buffers between the operators, reused for every batch. r_val[j] and d_val[j] belong to row sel[j].
+    // The rows that are left, reused for every batch: row numbers in P2 and P3, positions in the batch in P4.
     const auto sel = std::make_unique_for_overwrite<uint32_t[]>(vector_size);
-    const auto r_val = std::make_unique_for_overwrite<uint64_t[]>(vector_size);
-    const auto d_val = std::make_unique_for_overwrite<uint64_t[]>(vector_size);
 
     // P1: D -> build HT_D
     HashTable ht_d(2 * db.d_keys.size());
@@ -63,43 +107,28 @@ Tuple* q3_vectorized(const Database& db, uint64_t r_condition, uint64_t t_condit
     }
 
     // P4: S - probe HT_R B probe HT_T B probe HT_D B group by
+    // The buffers between the operators, reused for every batch. The query doesn't use t_val.
+    const auto r_val = std::make_unique_for_overwrite<uint64_t[]>(vector_size);
+    const auto t_val = std::make_unique_for_overwrite<uint64_t[]>(vector_size);
+    const auto d_val = std::make_unique_for_overwrite<uint64_t[]>(vector_size);
+    const auto pos = std::make_unique_for_overwrite<uint64_t[]>(vector_size);
+    const auto key = std::make_unique_for_overwrite<uint64_t[]>(vector_size);
+    const auto todo = std::make_unique_for_overwrite<uint32_t[]>(vector_size);
+
     uint64_t sum[NUM_YEARS * NUM_BRANDS] = {};
     const uint64_t n = db.s_fkeys.size();
     for (uint64_t start = 0; start < n; start += vector_size) {
-        const uint64_t end = std::min(start + vector_size, n);
+        uint64_t m = std::min(vector_size, n - start);
+        for (uint64_t i = 0; i < m; i++) sel[i] = i;  // the first join looks up all rows
 
-        uint64_t m = 0;
-        for (uint64_t i = start; i < end; i++) {
-            const uint64_t* val = ht_r.find(db.s_fkeys[i]);
-            if (!val) continue;
-            sel[m] = i;
-            r_val[m] = *val;
-            m++;
-        }
+        m = join(sel.get(), m, r_val.get(), pos.get(), key.get(), todo.get(), ht_r, &db.s_fkeys[start]);
+        m = join(sel.get(), m, t_val.get(), pos.get(), key.get(), todo.get(), ht_t, &db.s_t_fkeys[start]);
+        m = join(sel.get(), m, d_val.get(), pos.get(), key.get(), todo.get(), ht_d, &db.s_d_fkeys[start]);
 
-        // The next two joins remove the rows without a partner from the buffers (k <= j, so nothing is lost).
-        uint64_t k = 0;
         for (uint64_t j = 0; j < m; j++) {
-            if (!ht_t.find(db.s_t_fkeys[sel[j]])) continue;
-            sel[k] = sel[j];
-            r_val[k] = r_val[j];
-            k++;
+            const uint32_t i = sel[j];
+            sum[d_val[i] % NUM_YEARS * NUM_BRANDS + r_val[i] % NUM_BRANDS] += db.s_vals[start + i];
         }
-        m = k;
-
-        k = 0;
-        for (uint64_t j = 0; j < m; j++) {
-            const uint64_t* val = ht_d.find(db.s_d_fkeys[sel[j]]);
-            if (!val) continue;
-            sel[k] = sel[j];
-            r_val[k] = r_val[j];
-            d_val[k] = *val;
-            k++;
-        }
-        m = k;
-
-        for (uint64_t j = 0; j < m; j++)
-            sum[d_val[j] % NUM_YEARS * NUM_BRANDS + r_val[j] % NUM_BRANDS] += db.s_vals[sel[j]];
     }
 
     std::vector<uint64_t> out;

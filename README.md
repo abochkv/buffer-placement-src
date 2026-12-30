@@ -49,18 +49,19 @@ src/build/q2_join src/q2_join/plots/q2_join_r64K.csv 4194304 65536 1024 0 1 5 10
 
 ## Plot
 
-All versions, the PNG is written next to the CSV file:
+The same script plots all queries. All versions and counters, the PNG is written next to the CSV file:
 
 ```sh
 python3 src/plot.py src/q2_join/plots/q2_join_r4M.csv
 ```
 
-Only some versions, with the name of the PNG:
+Only some versions or counters. The PNG gets the chosen names at the end of its file name, `--out` sets another path:
 
 ```sh
-python3 src/plot.py src/q1_compute/plots/q1_compute_1024_vector_all.csv src/q1_compute/plots/q1_compute_1024_vector_nosimd_vs_fused.png fused vectorized
+python3 src/plot.py src/q1_compute/plots/q1_compute_1024_vector_all.csv --variants fused fused_simd --counters ms instr br-miss
+python3 src/plot.py src/q1_compute/plots/q1_compute_1024_vector_all.csv --variants fused vectorized --out src/q1_compute/plots/q1_compute_1024_vector_nosimd_vs_fused.png
 ```
 
-The names of the versions are in the column `variant` of the CSV file.
+`python3 src/plot.py --help` lists the names of all versions and counters.
 
 The plan trees in `docs/` are drawn by `python3 docs/plot_trees.py`.

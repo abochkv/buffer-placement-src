@@ -1,7 +1,9 @@
 # Fused vs. vectorized query execution
 
-Two small queries, each written once as a single fused loop and once (or more) vector-at-a-time, with buffers between
-the operators. The programs measure the runtime and hardware counters of every version.
+Two small queries, each written once as a single fused loop, once (or more) vector-at-a-time, with buffers between the
+operators, and once with ROF (Relaxed Operator Fusion). ROF only places buffers after a filter that uses SIMD, and
+prefetching in front of a hash table that is larger than the L3 cache. The programs measure the runtime and hardware
+counters of every version.
 
 | query | what it does | plan | notes |
 |---|---|---|---|
@@ -13,7 +15,7 @@ The data is generated in memory, so there is nothing to download.
 ## Requirements
 
 - Linux on an Intel CPU with AVX-512. Some counters use event codes for Skylake-SP and Cascade Lake, so on other CPUs
-  their values can be wrong (`L2-miss`, `ORO*`, `TLB-miss*`, `walk-cycles`).
+  their values can be wrong (`L2-miss`, `ORO*`, `TLB-miss*`, `walk-cycles`, `stall-*`).
 - GCC with C++20 (tested with 13.3) and CMake 3.20 or newer
 - Python 3 with matplotlib, for the plots
 - Access to the hardware counters: `cat /proc/sys/kernel/perf_event_paranoid` has to show 1 or less. If it doesn't:

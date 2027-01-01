@@ -15,6 +15,9 @@
 Tuple* q4_fused(const Database& db, PerfEvent* perf);
 Tuple* q4_fused_parallel_lookups(const Database& db, PerfEvent* perf);
 Tuple* q4_vectorized(const Database& db, uint64_t vector_size, PerfEvent* perf);
+Tuple* q4_vectorized_prefetch(const Database& db, uint64_t vector_size, PerfEvent* perf);
+Tuple* q4_rof_no_prefetch(const Database& db, uint64_t vector_size, PerfEvent* perf);
+Tuple* q4_rof(const Database& db, uint64_t vector_size, PerfEvent* perf);
 
 // prints a size in the largest unit that fits
 void print_size(const std::string& name, double bytes) {
@@ -103,6 +106,9 @@ int main(int argc, char** argv) {
         {"TLB-miss-started", 0x0108},   // page walks started, also those that are aborted later
         {"TLB-miss-finished", 0x0e08},  // page walks that found the page
         {"walk-cycles", 0x1001008},     // cycles in which at least one page walk is running
+        // CYCLE_ACTIVITY: cycles in which nothing is executed while a read waits
+        {"stall-L1-miss", 0x0c000ca3},  // for L2, L3 or memory
+        {"stall-L3-miss", 0x060006a3},  // for memory only
     };
     for (auto& pipeline : perf) {
         for (auto& [name, code] : raw_counters) {
@@ -121,6 +127,9 @@ int main(int argc, char** argv) {
         {"fused", [&] { return q4_fused(db, perf); }},
         {"fused_parallel_lookups", [&] { return q4_fused_parallel_lookups(db, perf); }},
         {"vectorized", [&] { return q4_vectorized(db, vector_size, perf); }},
+        {"vectorized_prefetch", [&] { return q4_vectorized_prefetch(db, vector_size, perf); }},
+        {"rof_no_prefetch", [&] { return q4_rof_no_prefetch(db, vector_size, perf); }},
+        {"rof", [&] { return q4_rof(db, vector_size, perf); }},
     };
 
     for (size_t i = 0; i < measurements; i++) {

@@ -5,8 +5,8 @@
 #include <algorithm>
 #include <cstdint>
 
-// The AVX-512 building blocks shared by fused_simd.cpp, vectorized_simd_sel.cpp and vectorized_simd_compact.cpp.
-// The two vectorized versions only differ in how the qualifying rows get from one primitive to the next.
+// The AVX-512 building blocks shared by fused_simd.cpp, vectorized_simd_sel.cpp, vectorized_simd_compact.cpp and
+// rof.cpp. The two vectorized versions only differ in how the qualifying rows get from one primitive to the next.
 //
 // Keys and values must be below 2^32 (true for all table sizes that main.cpp
 // accepts), because _mm512_mul_epu32 only multiplies the lower 32 bits.

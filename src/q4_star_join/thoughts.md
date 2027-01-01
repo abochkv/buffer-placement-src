@@ -35,8 +35,34 @@ Eventhough it slightly improves the MLP at lower selectivities, for that it exec
 
 # Cache-Resident Join Hash Tables
 
-Next we will fix the hash tables to fit into L1 (768 KiB) to see whether results depend on the hash table size.
+Next we will fix the hash tables to fit into L2 (1 MiB) to see whether results depend on the hash table size.
 
 ![alt text](plots/q4_star_join_s4M_r4K_v1024_sel1-10-25-50-75-90-100_fused_fused_parallel_lookups_vectorized.png)
 
 As we can see the results are very similar to the non-cache resident benchmark, so we conclude that the main difference is in the hash table lookups branch misspredictions.
+
+# ROF suggested buffer placement
+ROF paper suggests a heuristic to place buffers before any data structure that is larger than the cache to enable prefetches. Buffers are needed to overlap memory accesses. With this heuristic, any combination of hash tables smaller than the cache will result in the fused code. If every table is larger than the cache, then the code will be vectorized, without the buffer before the grouping.
+
+When mixing vectorized and fused execution, ROF suggests a new way of transitioning from vectorized operators back to fused execution. They suggest instead of using selection vectors, use full buffers, so that prefetch would be more efficient.
+
+![alt text](plots/q4_star_join_s4M_r4M_v1024_sel1-10-25-50-75-90-100_relative_to_vectorized.png)
+
+Here we can see that prefetching alone doesn't bring any benefit and rather slows down the code. Plain packed buffers are also not straight forward and are slower than plain vectorized version. The most efficient way is to use full buffers with prefetching, so that the slowdown above 50% can be masked.
+
+# CLAUDE
+
+**Why `rof` is as slow as `fused` with 4 MiB hash tables:** the ROF paper puts a buffer in front of a join only to prefetch, and only if the hash table is larger than the cache (Sect. 4.3). Four tables of 4 MiB fit in L3, so `rof` has no buffers and runs the code of `fused` ([plot](plots/q4_star_join_s4M_r128K_v1024_sel1-10-25-50-75-90-100_fused_vectorized_rof.png)).
+
+Two test versions (not in the repo) separate the effect of the buffers from the effect of the lookup. With 4 MiB tables at 50% selectivity:
+
+| Version | Buffers between the joins | Lookup | Runtime | Mispredictions per row |
+|---|---|---|---|---|
+| `fused` = `rof` | no | row by row | 210 ms | 2.01 |
+| test 1 | yes | row by row, as in the paper | 179 ms | 2.05 |
+| test 2 | yes | branch-free | 90 ms | 0.13 |
+| `vectorized` | yes | branch-free | 96 ms | 0.09 |
+
+- Buffers alone bring little and avoid no mispredictions: over all selectivities, test 1 is at most 1.4x faster than `fused`, and 8% slower at 100%. So the paper's rule holds for its own row-by-row lookups.
+- The branch-free lookup removes the mispredictions, but it needs a buffer to work on. With both, test 2 is 1.3 to 2.8x faster than `fused`. The rule misses this gain, because the paper doesn't consider mispredictions in joins.
+- The paper's join test (Fig. 4) can't show the whole problem, because every row finds a partner there. "Partner or not" is then always predicted correctly, only "this slot or the next one" isn't.

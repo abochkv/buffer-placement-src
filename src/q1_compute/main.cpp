@@ -14,6 +14,7 @@ Tuple* q1_vectorized_autovec(const Database& db, uint64_t condition, uint64_t ve
 Tuple* q1_vectorized_simd_sel(const Database& db, uint64_t condition, uint64_t vector_size);
 Tuple* q1_vectorized_simd_sel_nogather(const Database& db, uint64_t condition, uint64_t vector_size);  // see CMakeLists.txt
 Tuple* q1_vectorized_simd_compact(const Database& db, uint64_t condition, uint64_t vector_size);
+Tuple* q1_rof(const Database& db, uint64_t condition, uint64_t vector_size);
 
 // prints a size in the largest unit that fits
 void print_size(const char* name, double bytes) {
@@ -56,6 +57,7 @@ int main(int argc, char** argv) {
         {"vectorized_simd_sel", [&] { return q1_vectorized_simd_sel(db, condition, vector_size); }},
         {"vectorized_simd_sel_nogather", [&] { return q1_vectorized_simd_sel_nogather(db, condition, vector_size); }},
         {"vectorized_simd_compact", [&] { return q1_vectorized_simd_compact(db, condition, vector_size); }},
+        {"rof", [&] { return q1_rof(db, condition, vector_size); }},
     };
 
     for (int i = 4; i < argc; i++) {

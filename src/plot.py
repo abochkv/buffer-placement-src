@@ -28,24 +28,32 @@ VARIANTS = {  # colour, marker, line style
     "fused_simd": ("#14213d", "X", "-"),
     "fused_parallel_lookups": ("#14213d", "X", "-"),
     "vectorized": ("#f47230", "s", "-"),
-    "vectorized_autovec": ("#6a1b9a", "D", "--"),  # dashed: it can lie exactly on top of vectorized
+    "vectorized_prefetch": ("#a0143c", "v", "--"),  # dashed: it can lie exactly on top of vectorized
+    "vectorized_autovec": ("#d6249f", "*", "--"),  # dashed: it can lie exactly on top of vectorized
     "vectorized_simd_sel": ("#a0143c", "v", "-"),
     "vectorized_simd_sel_nogather": ("#e6b800", "P", "-"),
     "vectorized_simd_compact": ("#00b894", "^", "-"),
+    "rof_no_prefetch": ("#00b894", "^", "-"),
     "rof": ("#6a1b9a", "D", "--"),  # dashed: it can lie exactly on top of fused
     "optimal": ("#00b894", "^", "-"),
+    "no_prefetch": ("#257de0", "o", "-"),  # the last two are from hashtable_build
+    "prefetch": ("#6a1b9a", "D", "-"),
 }
 OLD_NAMES = {"vectorized_simd": "vectorized_simd_compact"}  # in older CSV files
 # The titles of the panels. Not every query has all of these counters.
-PANELS = {"ms": "Runtime (ms)", "task": "CPU time per row (ns)", "cycle": "Cycles per row",
+PANELS = {"ms": "Runtime (ms)", "ns_per_row": "Build time per row (ns)",  # the second one is from hashtable_build
+          "task": "CPU time per row (ns)", "cycle": "Cycles per row",
           "kcycle": "Kernel cycles per row", "instr": "Instructions per row", "br-miss": "Branch misses per row",
           "L1-miss": "L1 misses per row", "L2-miss": "L2 misses per row", "c-miss": "LLC misses per row",
-          "MLP": "MLP (reads in flight)",  # ORO / ORO-cycles
+          "MLP": "MLP (reads in flight, no prefetches)",  # ORO / ORO-cycles, software prefetches aren't counted
+          "stall-L1-miss": "Stalled on L1 misses (% of cycles)",
+          "stall-L3-miss": "Stalled on L3 misses (% of cycles)",
           "ORO": "Waiting reads x cycles (per row)", "ORO-cycles": "Cycles with waiting reads (per row)",
           "TLB-miss-started": "TLB misses, walk started (per row)",
           "TLB-miss-finished": "TLB misses, walk finished (per row)", "walk-cycles": "Page walk cycles per row"}
 X_LABELS = {"selectivity": "Rows passing the filter (%)", "join_selectivity": "Rows of S with a partner in R (%)",
-            "selectivity_per_join": "Rows passing each join (%)", "r1_selectivity": "Rows passing each join (%)"}
+            "selectivity_per_join": "Rows passing each join (%)", "r1_selectivity": "Rows passing each join (%)",
+            "ht_bytes": "Size of the hash table"}  # the last one is for hashtable_build
 JOINS = ["r1_selectivity", "r2_selectivity", "r3_selectivity", "r4_selectivity"]  # only in q4
 SIZES = {"s_bytes": "S", "r_bytes": "R", "t_bytes": "T", "d_bytes": "D", "ht_bytes": "hash table",
          "ht_r_bytes": "HT_R", "ht_1_bytes": "HT_1", "ht_2_bytes": "HT_2", "ht_3_bytes": "HT_3",
@@ -74,11 +82,17 @@ with open(args.csv) as f:
             continue  # building the hash tables doesn't depend on the selectivity
         if "ORO" in row:
             row["MLP"] = float(row["ORO"]) / float(row["ORO-cycles"])
+        for counter in [c for c in row if c.startswith("stall-")]:
+            row[counter] = 100 * float(row[counter]) / float(row["cycle"])
         variant = OLD_NAMES.get(row["variant"], row["variant"])
         x = next(column for column in X_LABELS if column in row)
         selectivities = tuple(float(row[column]) for column in (JOINS if x in JOINS else [x]))
         for counter in list(row)[list(row).index("rep") + 1:]:  # the runtime and all counters
             runs[variant, counter, selectivities].append(float(row[counter]))
+        if x == "ht_bytes":  # hashtable_build
+            setup = "Inserting all rows into an empty hash table. Allocating it is not included."
+            caches = {"L2": int(row["l2_bytes"]), "L3": int(row["l3_bytes"])}
+            continue
         setup = (f"{'Only the probe pipeline.  ' if 'pipeline' in row else ''}"
                  f"Sizes: {', '.join(f'{name} {size(int(row[c]))}' for c, name in SIZES.items() if c in row)}.  "
                  f"Vector size: {row['vector_size']} rows, {size(8 * int(row['vector_size']))}")  # same in every row
@@ -110,6 +124,12 @@ for ax, counter in zip(axes.flat, counters):
                 color=colour, marker=marker, linestyle=line, markersize=5, linewidth=2, label=variant)
     ax.set_title(PANELS.get(counter, counter))
     ax.set_ylim(0, 1.06 * max(max(line.get_ydata()) for line in ax.lines))
+if x == "ht_bytes":
+    axes[0, 0].set_xscale("log", base=2)
+    axes[0, 0].set_xticks(xs[::4], [size(n) for n in xs[::4]])
+    for name, n in caches.items():
+        axes[0, 0].axvline(n, color=AXIS, linewidth=1, zorder=0)
+        axes[0, 0].text(n, 0, f" {name}", color=INK2, va="bottom")
 for ax in axes.flat[max(len(counters) - cols, 0):len(counters)]:  # the lowest panel of each column
     ax.set_xlabel(x_label)
     ax.tick_params(labelbottom=True)

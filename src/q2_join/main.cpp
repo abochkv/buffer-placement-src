@@ -10,6 +10,7 @@
 
 Tuple* q2_fused(const Database& db, const HashTable& ht);
 Tuple* q2_vectorized(const Database& db, const HashTable& ht, uint64_t vector_size);
+Tuple* q2_rof(const Database& db, const HashTable& ht, uint64_t vector_size);
 
 // prints a size in the largest unit that fits
 void print_size(const char* name, double bytes) {
@@ -34,7 +35,7 @@ int main(int argc, char** argv) {
     Database db(s_size, r_size);
     db.setJoinSelectivity(100);
 
-    // R.key -> R.val, not measured because it is the same for both versions
+    // R.key -> R.val, not measured: it is the same for fused and vectorized, only ROF would prefetch if it is large
     HashTable ht(2 * r_size);
     for (uint64_t i = 0; i < r_size; i++) ht.insert(db.r_keys[i], db.r_vals[i]);
     const uint64_t ht_bytes = ht.capacity() * 16;  // 8 bytes key + 8 bytes value
@@ -55,6 +56,9 @@ int main(int argc, char** argv) {
         {"TLB-miss-started", 0x0108},   // page walks started, also those that are aborted later
         {"TLB-miss-finished", 0x0e08},  // page walks that found the page
         {"walk-cycles", 0x1001008},     // cycles in which at least one page walk is running
+        // CYCLE_ACTIVITY: cycles in which nothing is executed while a read waits
+        {"stall-L1-miss", 0x0c000ca3},  // for L2, L3 or memory
+        {"stall-L3-miss", 0x060006a3},  // for memory only
     };
     for (auto& [name, code] : raw_counters) {
         perf.registerCounter(name, PERF_TYPE_RAW, code);
@@ -68,6 +72,7 @@ int main(int argc, char** argv) {
     const std::pair<const char*, std::function<Tuple*()>> variants[] = {
         {"fused", [&] { return q2_fused(db, ht); }},
         {"vectorized", [&] { return q2_vectorized(db, ht, vector_size); }},
+        {"rof", [&] { return q2_rof(db, ht, vector_size); }},
     };
 
     for (int i = 5; i < argc; i++) {

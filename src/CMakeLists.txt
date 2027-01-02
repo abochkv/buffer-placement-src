@@ -21,8 +21,9 @@ add_executable(q3_star_join q3_star_join/main.cpp q3_star_join/fused.cpp q3_star
 add_executable(q4_star_join q4_star_join/main.cpp q4_star_join/fused.cpp q4_star_join/fused_parallel_lookups.cpp
                q4_star_join/vectorized.cpp q4_star_join/vectorized_prefetch.cpp q4_star_join/rof_no_prefetch.cpp
                q4_star_join/rof.cpp)
+add_executable(q5_star_join q5_star_join/main.cpp q5_star_join/fused.cpp q5_star_join/vectorized.cpp)
 add_executable(hashtable_build hashtable_build/main.cpp hashtable_build/no_prefetch.cpp hashtable_build/prefetch.cpp)
-foreach(query q1_compute q2_join q3_star_join q4_star_join hashtable_build)
+foreach(query q1_compute q2_join q3_star_join q4_star_join q5_star_join hashtable_build)
     target_include_directories(${query} SYSTEM PRIVATE ${perfevent_SOURCE_DIR})
     # no auto-vectorization, as in the main project: SIMD is only used where the code asks for it
     target_compile_options(${query} PRIVATE -O3 -march=native -fno-tree-vectorize -fno-tree-slp-vectorize -Wall -Wextra)
